@@ -50,6 +50,10 @@ pub const STOPPED_REVISION_10_EVIDENCE: &str =
     "cluster::partition_move_storage::audit_stopped_three_voter_cluster";
 /// The test that rolls three voters of one build through the supervisor.
 pub const SAME_BUILD_ROLL_EVIDENCE: &str = "upgrade::rolling::given_three_voters_of_one_build_when_rolling_every_order_should_return_each_to_service";
+/// The test that restarts three voters of one build together through the supervisor.
+pub const SAME_BUILD_RESTART_EVIDENCE: &str = "upgrade::restart::given_three_voters_of_one_build_when_restarting_together_should_back_up_rehearse_select_and_verify";
+/// The test that restarts revision 15 voters onto 16 together and restores the 15 backup.
+pub const COORDINATED_RESTORE_EVIDENCE: &str = "upgrade::restart::given_revision_15_voters_when_moving_to_16_should_refuse_rolling_restart_together_and_restore_the_backup";
 
 /// The candidate build as this source tree defines it.
 ///
@@ -132,7 +136,12 @@ pub fn compiled_matrix() -> Result<SupportMatrix, semver::Error> {
         coordinated_restart(wire(12), wire(13), 1, &[]),
         coordinated_restart(wire(13), wire(14), 1, &[]),
         coordinated_restart(wire(14), wire(15), 2, &[STOPPED_CHAIN_EVIDENCE]),
-        coordinated_restart(wire(15), wire(16), 2, &[STOPPED_CHAIN_EVIDENCE]),
+        coordinated_restart(
+            wire(15),
+            wire(16),
+            2,
+            &[STOPPED_CHAIN_EVIDENCE, COORDINATED_RESTORE_EVIDENCE],
+        ),
         coordinated_restart(wire(16), wire(17), 2, &[STOPPED_CHAIN_EVIDENCE]),
         coordinated_restart(
             wire(10),
@@ -155,6 +164,12 @@ pub fn compiled_matrix() -> Result<SupportMatrix, semver::Error> {
             &[STOPPED_CHAIN_EVIDENCE],
         ));
     }
+    steps.push(coordinated_restart(
+        candidate_key.clone(),
+        candidate_key.clone(),
+        CANDIDATE_ACTIVATION_LEVEL.0,
+        &[SAME_BUILD_RESTART_EVIDENCE],
+    ));
     steps.push(MigrationStep {
         from: candidate_key.clone(),
         to: candidate_key.clone(),
