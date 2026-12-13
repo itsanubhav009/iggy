@@ -20,6 +20,8 @@ use crate::geo_positions::GeoPositions;
 use crate::handover::Handover;
 use crate::install_backup::BACKUP;
 use crate::long_term::LongTermLog;
+use crate::migration_import::ImportFence;
+use crate::migration_seal::MigrationSeal;
 use crate::offset_recovery::{
     load_consumer_offsets_with_storage, load_emptied_marker_with_storage,
     load_group_offsets_with_storage,
@@ -104,6 +106,8 @@ pub fn builtin_state_machines() -> Result<StateMachines, RegistrationError> {
     machines.register(Box::new(GeoPositions::default()))?;
     machines.register(Box::new(Handover::default()))?;
     machines.register(Box::new(ReleaseActivation::default()))?;
+    machines.register(Box::new(MigrationSeal::default()))?;
+    machines.register(Box::new(ImportFence::default()))?;
     Ok(machines)
 }
 

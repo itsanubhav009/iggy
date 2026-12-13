@@ -37,6 +37,8 @@ use crate::IggyPartition;
 use crate::geo_positions::GeoPositions;
 use crate::handover::Handover;
 use crate::long_term::LongTermLog;
+use crate::migration_import::{ImportFence, MIGRATION_IMPORT_FENCE};
+use crate::migration_seal::{MIGRATION_SEAL, MIGRATION_UNSEAL, MigrationSeal};
 use crate::peer_manifests::{FOLLOW_PEER_MANIFEST, PeerManifests};
 use crate::release_activation::{
     RELEASE_ACTIVATION, RELEASE_ACTIVATION_MACHINE, ReleaseActivation, ReleaseActivationBarrier,
@@ -81,7 +83,9 @@ where
         self.register_state_machine(Box::new(PeerManifests::default()))?;
         self.register_state_machine(Box::new(GeoPositions::default()))?;
         self.register_state_machine(Box::new(Handover::default()))?;
-        self.register_state_machine(Box::new(ReleaseActivation::default()))
+        self.register_state_machine(Box::new(ReleaseActivation::default()))?;
+        self.register_state_machine(Box::new(MigrationSeal::default()))?;
+        self.register_state_machine(Box::new(ImportFence::default()))
     }
 
     /// Every registered machine, for a check of the registry itself.
@@ -190,6 +194,16 @@ where
                     "release activation barrier does not fit its checkpoint",
                 ));
             }
+        }
+        if (command.kind == MIGRATION_SEAL || command.kind == MIGRATION_UNSEAL)
+            && let Some(refusal) = self.migration_seal_command_refusal(command)
+        {
+            return Some((IggyError::InvalidCommand, refusal));
+        }
+        if command.kind == MIGRATION_IMPORT_FENCE
+            && let Some(refusal) = self.import_fence_command_refusal(command)
+        {
+            return Some((IggyError::InvalidCommand, refusal));
         }
         if !self.state_machines_current() {
             return Some((
@@ -308,6 +322,12 @@ where
                 }
                 if command.kind == RELEASE_ACTIVATION {
                     self.request_release_activation_checkpoint();
+                }
+                if command.kind == MIGRATION_SEAL {
+                    self.request_migration_seal_checkpoint();
+                }
+                if command.kind == MIGRATION_IMPORT_FENCE {
+                    self.request_import_fence_checkpoint();
                 }
                 true
             }
