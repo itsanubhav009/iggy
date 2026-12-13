@@ -38,6 +38,7 @@ use upgrade::deployment::{Deployment, DeploymentError};
 use upgrade::ids::{NodeSlot, PlanGeneration};
 use upgrade::journal::{ControlJournal, JournalEntry, JournalError, PlanState, RecordSequence};
 use upgrade::matrix::StepMode;
+use upgrade::migrate::{self, Action, MigrationError};
 use upgrade::release::ReleaseKey;
 use upgrade::restart::{
     AssessmentInputs, BackupSettings, COORDINATED_JOURNAL, Canary, CoordinatedKind,
@@ -89,6 +90,15 @@ enum Command {
     Select(SelectArguments),
     /// Stop every slot and return all of them to a coordinated backup.
     Restore(RestoreArguments),
+    #[command(about = "Hand over to an independent destination or abort before grant")]
+    Migrate {
+        #[arg(long, required_unless_present = "abort", conflicts_with = "abort")]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        abort: bool,
+    },
+    #[command(about = "Stop the source and release its disks after the recovery window")]
+    Retire,
 }
 
 #[derive(Debug, Args)]
@@ -206,6 +216,8 @@ struct RestoreArguments {
 #[derive(Debug, thiserror::Error)]
 enum CommandError {
     #[error(transparent)]
+    Migration(Box<MigrationError>),
+    #[error(transparent)]
     Deployment(#[from] DeploymentError),
     #[error(transparent)]
     Journal(#[from] JournalError),
@@ -241,6 +253,12 @@ enum CommandError {
     NoRecoveryRecord(PathBuf),
 }
 
+impl From<MigrationError> for CommandError {
+    fn from(error: MigrationError) -> Self {
+        Self::Migration(Box::new(error))
+    }
+}
+
 struct Assessed {
     survey: Survey,
     target: SelectedExecutable,
@@ -266,6 +284,23 @@ async fn main() -> ExitCode {
 async fn run(cli: Cli) -> Result<ExitCode, CommandError> {
     let deployment = Deployment::load(&cli.deployment)?;
     match cli.command {
+        Command::Migrate { config, abort } => {
+            let action = if abort {
+                Action::Abort
+            } else {
+                Action::Start(config.ok_or(MigrationError::Settings)?)
+            };
+            migrate::execute(&cli.deployment, action).await?;
+            status(&deployment, false)
+        }
+        Command::Retire => {
+            migrate::execute(&cli.deployment, Action::Retire).await?;
+            status(&deployment, false)
+        }
+        Command::Resume if migrate::pending(&deployment)? => {
+            migrate::execute(&cli.deployment, Action::Resume).await?;
+            status(&deployment, false)
+        }
         Command::Assess(arguments) => assess_target(&deployment, &arguments).await,
         Command::Roll(arguments) => roll(&deployment, arguments).await,
         Command::Status(arguments) => status(&deployment, arguments.json),
@@ -317,6 +352,7 @@ async fn assess_target(
 
 async fn roll(deployment: &Deployment, arguments: RollArguments) -> Result<ExitCode, CommandError> {
     let (journal, _) = ControlJournal::<RollingPlan>::open(&deployment.journal)?;
+    migrate::ensure_available(deployment)?;
     if let Some(open) = journal.state().open_plan() {
         return Err(CommandError::PlanOpen(open.generation.0));
     }
@@ -358,6 +394,7 @@ async fn restart(
     arguments: RestartArguments,
 ) -> Result<ExitCode, CommandError> {
     let (rolling, _) = ControlJournal::<RollingPlan>::open(&deployment.journal)?;
+    migrate::ensure_available(deployment)?;
     if let Some(open) = rolling.state().open_plan() {
         return Err(CommandError::PlanOpen(open.generation.0));
     }
@@ -482,6 +519,7 @@ fn select(deployment: &Deployment, arguments: &SelectArguments) -> Result<ExitCo
     if let (true, Some(slot), Some(executable)) =
         (arguments.check, arguments.slot, &arguments.executable)
     {
+        migrate::ensure_available(deployment)?;
         let state = if directory.try_exists().map_err(CommandError::Output)? {
             Some(ControlJournal::<CoordinatedPlan>::inspect(&directory)?)
         } else {
@@ -504,6 +542,7 @@ fn select(deployment: &Deployment, arguments: &SelectArguments) -> Result<ExitCo
         };
     }
     let (_rolling, _) = ControlJournal::<RollingPlan>::open(&deployment.journal)?;
+    migrate::ensure_available(deployment)?;
     let (journal, _) = ControlJournal::<CoordinatedPlan>::open(&directory)?;
     let directories: BTreeMap<NodeSlot, PathBuf> = deployment
         .launches()
@@ -552,6 +591,7 @@ async fn restore(
     arguments: &RestoreArguments,
 ) -> Result<ExitCode, CommandError> {
     let (rolling, _) = ControlJournal::<RollingPlan>::open(&deployment.journal)?;
+    migrate::ensure_available(deployment)?;
     if let Some(open) = rolling.state().open_plan() {
         return Err(CommandError::PlanOpen(open.generation.0));
     }
@@ -624,6 +664,10 @@ async fn restore(
 }
 
 fn status(deployment: &Deployment, json: bool) -> Result<ExitCode, CommandError> {
+    if let Some(transfer) = migrate::status(deployment)? {
+        print(&transfer)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let state = ControlJournal::<RollingPlan>::inspect(&deployment.journal)?;
     let Some(plan) = state.open_plan().or_else(|| state.latest_plan()) else {
         print("No plan was ever accepted.")?;
@@ -639,6 +683,7 @@ fn status(deployment: &Deployment, json: bool) -> Result<ExitCode, CommandError>
 
 async fn resume(deployment: &Deployment) -> Result<ExitCode, CommandError> {
     let (journal, _) = ControlJournal::<RollingPlan>::open(&deployment.journal)?;
+    migrate::ensure_available(deployment)?;
     let mut controller = controller(deployment, journal)?;
     report(controller.drive(true).await?)
 }

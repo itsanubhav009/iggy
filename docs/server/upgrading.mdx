@@ -219,6 +219,34 @@ Add one `[[slots]]` table per replica. Every command takes the file with `--depl
 
 Every step is written to the journal before it runs, so a crash of the supervisor resumes at the same step or stops with the recovery choice it needs. A target that predates `--build-identity` is named with `--target-release <server version>/<wire revision>`. The catalog qualifies rolling only between processes of the same build, and coordinated restart for each adjacent revision from 14 on. Run the same build on every node unless the catalog qualifies the pair.
 
+## Move to an independent cluster
+
+Use `iggy-upgrade` on the host that supervises both deployments. Both clusters must run revision 18, have release level 2 activated and use authenticated replica links between three voters. Give each cluster its own identity, data directories and control journal. Keep the journals outside the data directories and out of any backup you might restore. Disable automatic restarts. The destination must be empty apart from its bootstrap user.
+
+The source can have local partitions with three replicas and persisted durability for both messages and consumer offsets. Encrypted streams, tiered storage, geo replication and producer continuity are unsupported. Drain idempotent producers before starting. Existing producer state can prevent a seal. Stop connectors and gateways and arrange the client switch separately. Allow room for the entire retained history, new writes during the copy, the manifests and the journal.
+
+Give each source voter its own random 32-byte attestation key in a file containing 64 hexadecimal characters. Restrict access to the voter and supervisor. In that voter's `[[slots]]` table set `environment = { IGGY_CLUSTER_MIGRATION_ATTESTATION_KEY = "/etc/iggy/voter-0.key" }`, using a different absolute path for each voter. Start the server with the same setting. It reads the key once at startup. Set `replica_auth = true` and `activation_level = 2` under `[cluster]` in both deployment files.
+
+Create a migration file with the destination deployment, the recovery window in seconds and one mapping per source username. Assign each user a distinct nonzero target ID and provision a new password through a file. Map the source root to a separate account. Leave the destination bootstrap account in place. Tokens and sessions do not move.
+
+```toml
+destination = "/etc/iggy-upgrade/destination.toml"
+recovery_window_seconds = 86400
+
+[users.iggy]
+id = 100
+username = "original-root"
+password_file = "/etc/iggy-upgrade/original-root-password"
+```
+
+Run `iggy-upgrade --deployment /etc/iggy-upgrade/source.toml migrate --config /etc/iggy-upgrade/migration.toml`. Keep these files and the journal paths unchanged through retirement. The supervisor reserves both deployments before capture. It creates a private signing key for this transfer in the migration journal directory and registers the public key when the destination closes. Restrict that directory to the supervisor and keep the key available for recovery. The source freezes catalog changes and accepts ordinary sends during the initial copy. The destination stays closed. Sealing pauses writes while the supervisor copies the suffix and final offsets, checks both logical roots and waits for every destination partition to fence further imports.
+
+Use `status` with the source deployment to inspect the journal. After an interruption use `resume` with that same deployment. A lost grant reply leaves the decision unknown. Resume reconciles the recorded request. Before dispatching a grant, `migrate --abort` requests an abort and waits for the source to unseal. Keep the abandoned destination isolated. A restore is refused on both sides while the reservation is unresolved.
+
+After a grant the source stays sealed. The supervisor verifies matching attestations from two distinct source voters and records the certificate before selecting and opening the destination. The destination accepts only a signed opening for its migration ID, generation, source, manifest, operation, prepared root and evidence. If the certificate is missing, recover enough source voters to prove the decision. An archived certificate permits forward recovery without the source. Never start a restored source after a grant.
+
+Once `status` shows the verified destination, reconnect clients there and check the cluster identity, group assignments and next offsets. Keep the source through the recovery window. Run `retire` with the source deployment after that window. It checks the destination again, stops the source voters and renames their recorded data directories with a `.retired-<migration-id>` suffix. Keep the control journal and its decision evidence.
+
 ## Check the cutover
 
 Run producers and consumers against the new deployment before moving application traffic. Test resource creation, permissions, message payloads and headers, checkpoints, and reconnects. For a cluster, also test requests to different partition primaries and node failure. An accepted write and a processed message are different events. Select the required [durability policies](/docs/server/durability) and commit behavior explicitly.
