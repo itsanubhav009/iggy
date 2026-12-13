@@ -93,6 +93,28 @@ pub enum ServerError {
         /// The incarnation read from the local disk.
         found: iggy_common::StorageIncarnation,
     },
+    /// Committed metadata retired the local disk from its replica slot.
+    #[error(
+        "local storage preflight at {path} found disk {disk} in replica slot {node}, which metadata operation {operation_id} retired from slot {node}: {reason}"
+    )]
+    StoragePreflightDiskRetired {
+        /// The local data directory.
+        path: PathBuf,
+        /// The replica slot under inspection.
+        node: u8,
+        /// The incarnation read from the local disk.
+        disk: iggy_common::StorageIncarnation,
+        /// The metadata operation that retired the disk.
+        operation_id: u64,
+        /// How the operation retired the disk.
+        reason: &'static str,
+    },
+    /// Partition copies assigned to the local replica that boot cannot serve as they are.
+    #[error("local storage preflight refused {refusals}")]
+    StoragePreflightPartitions {
+        /// Every refused copy and why.
+        refusals: crate::boot::partition_preflight::PartitionRefusals,
+    },
     /// Neither the checkpoint nor the committed WAL supplied a cluster identity.
     #[error(
         "local storage preflight requires the cluster identity from the metadata checkpoint or committed WAL to verify the configured filesystem store"
